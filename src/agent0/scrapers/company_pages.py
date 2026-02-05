@@ -1,16 +1,10 @@
 import time
 import hashlib
-import requests
+from pathlib import Path
+
 from bs4 import BeautifulSoup
 
-def fetch_html(url: str, timeout_s: int = 20) -> str:
-    headers = {
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Agent0/0.1",
-        "Accept": "text/html,application/xhtml+xml",
-    }
-    r = requests.get(url, headers=headers, timeout=timeout_s)
-    r.raise_for_status()
-    return r.text
+from src.agent0.scrapers.http import fetch_html
 
 def naive_extract_postings(html: str, base_url: str) -> list[dict]:
     """
@@ -34,8 +28,20 @@ def stable_job_id(company: str, title: str, url: str) -> str:
     h = hashlib.sha256(f"{company}|{title}|{url}".encode("utf-8")).hexdigest()[:16]
     return f"{company.lower().replace(' ','-')}-{h}"
 
-def scrape_company_page(company: str, careers_url: str, sleep_s: float = 1.0) -> list[dict]:
-    html = fetch_html(careers_url)
+def scrape_company_page(
+    company: str,
+    careers_url: str,
+    sleep_s: float = 1.0,
+    timeout_s: int = 20,
+    cache_dir: Path | None = None,
+    cache_ttl_s: int = 3600,
+) -> list[dict]:
+    html = fetch_html(
+        careers_url,
+        timeout_s=timeout_s,
+        cache_dir=cache_dir,
+        cache_ttl_s=cache_ttl_s,
+    )
     postings = naive_extract_postings(html, careers_url)
     time.sleep(sleep_s)
     rows = []

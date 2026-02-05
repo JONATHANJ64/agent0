@@ -1,10 +1,12 @@
 import csv
 import json
+import time
 from pathlib import Path
 from datetime import datetime
 from typing import List, Dict, Set
 from src.agent0.scrapers.greenhouse import scrape_greenhouse_board
 from src.agent0.scrapers.company_pages import scrape_company_page
+from src.agent0.scrapers.indeed import scrape_indeed_search
 from src.agent0.normalizer import normalize_raw_to_normalized
 from src.agent0.pipeline.ingest import ingest_jsonl_to_csv
 
@@ -20,6 +22,8 @@ RAW_PATH = DATA_DIR / "jobs_raw.csv"
 RAW_FIELDS = ["job_id","company","title","location","source","url","description","fetched_at"]
 RAW_PATH = DATA_DIR / "jobs_raw.csv"
 GREENHOUSE_JSONL_PATH = DATA_DIR / "greenhouse_jobs.jsonl"
+INDEED_JSONL_PATH = DATA_DIR / "indeed_jobs.jsonl"
+CACHE_DIR = DATA_DIR / "http_cache"
 
 
 # CSV schema
@@ -90,20 +94,100 @@ def normalize():
 
 
 @app.command("ingest-greenhouse")
-def ingest_greenhouse(company: str, token: str):
+def ingest_greenhouse(
+    company: str,
+    token: str,
+    timeout: int = 25,
+    sleep: float = 1.0,
+    cache_ttl: int = 3600,
+    cache: bool = True,
+):
     """Scrape a Greenhouse board (boards.greenhouse.io/<token>) into jobs_raw.csv."""
     fetched_at = datetime.now().isoformat(timespec="seconds")
-    rows = scrape_greenhouse_board(company, token)
+    rows = scrape_greenhouse_board(
+        company,
+        token,
+        timeout_s=timeout,
+        sleep_s=sleep,
+        cache_dir=CACHE_DIR if cache else None,
+        cache_ttl_s=cache_ttl,
+    )
     for r in rows:
         r["fetched_at"] = fetched_at
     _append_raw(rows)
     print(f"Appended {len(rows)} rows to {RAW_PATH}")
 
 @app.command("ingest-greenhouse-jsonl")
-def ingest_greenhouse_jsonl(company: str, token: str, out: str = str(GREENHOUSE_JSONL_PATH)):
+def ingest_greenhouse_jsonl(
+    company: str,
+    token: str,
+    out: str = str(GREENHOUSE_JSONL_PATH),
+    timeout: int = 25,
+    sleep: float = 1.0,
+    cache_ttl: int = 3600,
+    cache: bool = True,
+):
     """Scrape a Greenhouse board and write JSONL output to data/."""
     fetched_at = datetime.now().isoformat(timespec="seconds")
-    rows = scrape_greenhouse_board(company, token)
+    rows = scrape_greenhouse_board(
+        company,
+        token,
+        timeout_s=timeout,
+        sleep_s=sleep,
+        cache_dir=CACHE_DIR if cache else None,
+        cache_ttl_s=cache_ttl,
+    )
+    for r in rows:
+        r["fetched_at"] = fetched_at
+    out_path = Path(out)
+    _write_jsonl(out_path, rows)
+    print(f"Wrote {len(rows)} rows to {out_path}")
+
+@app.command("ingest-indeed")
+def ingest_indeed(
+    company: str,
+    url: str,
+    timeout: int = 25,
+    sleep: float = 1.0,
+    cache_ttl: int = 3600,
+    cache: bool = True,
+):
+    """Scrape an Indeed search URL and append results to jobs_raw.csv."""
+    fetched_at = datetime.now().isoformat(timespec="seconds")
+    rows = scrape_indeed_search(
+        company_hint=company,
+        search_url=url,
+        timeout_s=timeout,
+        sleep_s=sleep,
+        cache_dir=CACHE_DIR if cache else None,
+        cache_ttl_s=cache_ttl,
+    )
+    for r in rows:
+        r["fetched_at"] = fetched_at
+    _append_raw(rows)
+    print(f"Appended {len(rows)} rows to {RAW_PATH}")
+
+
+@app.command("ingest-indeed-jsonl")
+def ingest_indeed_jsonl(
+    company: str,
+    url: str,
+    out: str = str(INDEED_JSONL_PATH),
+    timeout: int = 25,
+    sleep: float = 1.0,
+    cache_ttl: int = 3600,
+    cache: bool = True,
+):
+    """Scrape an Indeed search URL and write JSONL output to data/."""
+    fetched_at = datetime.now().isoformat(timespec="seconds")
+    rows = scrape_indeed_search(
+        company_hint=company,
+        search_url=url,
+        timeout_s=timeout,
+        sleep_s=sleep,
+        cache_dir=CACHE_DIR if cache else None,
+        cache_ttl_s=cache_ttl,
+    )
     for r in rows:
         r["fetched_at"] = fetched_at
     out_path = Path(out)
@@ -131,14 +215,88 @@ def ingest_jsonl_to_csv_cmd(
 
 
 @app.command("ingest-company")
-def ingest_company(company: str, url: str):
+def ingest_company(
+    company: str,
+    url: str,
+    timeout: int = 20,
+    sleep: float = 1.0,
+    cache_ttl: int = 3600,
+    cache: bool = True,
+):
     """Scrape a company careers page and append results to jobs_raw.csv."""
     fetched_at = datetime.now().isoformat(timespec="seconds")
-    rows = scrape_company_page(company, url)
+    rows = scrape_company_page(
+        company,
+        url,
+        timeout_s=timeout,
+        sleep_s=sleep,
+        cache_dir=CACHE_DIR if cache else None,
+        cache_ttl_s=cache_ttl,
+    )
     for r in rows:
         r["fetched_at"] = fetched_at
     _append_raw(rows)
     print(f"Appended {len(rows)} rows to {RAW_PATH}")
+
+
+@app.command("run-loop")
+def run_loop(
+    greenhouse_company: str = "",
+    greenhouse_token: str = "",
+    indeed_company: str = "",
+    indeed_url: str = "",
+    interval: int = 300,
+    once: bool = False,
+    timeout: int = 25,
+    sleep: float = 1.0,
+    cache_ttl: int = 3600,
+    cache: bool = True,
+):
+    """Run a scrape + normalize loop every N seconds."""
+    if not greenhouse_token and not indeed_url:
+        print("No sources provided. Use --greenhouse-token and/or --indeed-url.")
+        raise typer.Exit(code=1)
+
+    while True:
+        if greenhouse_token:
+            rows = scrape_greenhouse_board(
+                greenhouse_company or "Greenhouse",
+                greenhouse_token,
+                timeout_s=timeout,
+                sleep_s=sleep,
+                cache_dir=CACHE_DIR if cache else None,
+                cache_ttl_s=cache_ttl,
+            )
+            fetched_at = datetime.now().isoformat(timespec="seconds")
+            for r in rows:
+                r["fetched_at"] = fetched_at
+            _append_raw(rows)
+            print(f"Greenhouse: appended {len(rows)} rows.")
+
+        if indeed_url:
+            rows = scrape_indeed_search(
+                company_hint=indeed_company or "Indeed",
+                search_url=indeed_url,
+                timeout_s=timeout,
+                sleep_s=sleep,
+                cache_dir=CACHE_DIR if cache else None,
+                cache_ttl_s=cache_ttl,
+            )
+            fetched_at = datetime.now().isoformat(timespec="seconds")
+            for r in rows:
+                r["fetched_at"] = fetched_at
+            _append_raw(rows)
+            print(f"Indeed: appended {len(rows)} rows.")
+
+        report = normalize_raw_to_normalized(RAW_PATH, JOBS_PATH)
+        print("Normalize report:")
+        for k, v in report.items():
+            print(f"{k}: {v}")
+
+        if once:
+            break
+
+        time.sleep(max(interval, 1))
 
 @app.command()
 def stats() -> None:

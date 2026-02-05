@@ -5,6 +5,35 @@ from typing import Dict, List
 
 ALLOWED_STATUS = {"new", "reviewed", "applied", "rejected"}
 
+LOCATION_ALLOWLIST = {
+    "san diego",
+    "los angeles",
+    "remote (ca)",
+    "remote - ca",
+    "hybrid (ca)",
+    "hybrid - ca",
+}
+
+ROLE_KEYWORDS = {
+    "software engineer",
+    "backend",
+    "platform",
+    "infrastructure",
+    "devops",
+    "cloud",
+    "data",
+    "analytics",
+}
+
+EXPERIENCE_HINTS = {
+    "ic",
+    "individual contributor",
+    "mid",
+    "senior",
+    "l4",
+    "l5",
+}
+
 def _read_csv(path: Path) -> tuple[list[str], list[dict]]:
     if not path.exists():
         return ([], [])
@@ -45,6 +74,32 @@ def is_real_job_url(url: str) -> bool:
         return True
 
     return False
+
+
+def passes_location_filter(location: str) -> bool:
+    if not location:
+        return False
+    loc = location.strip().lower()
+    if loc in LOCATION_ALLOWLIST:
+        return True
+    if "remote" in loc and "ca" in loc:
+        return True
+    if "los angeles" in loc or "san diego" in loc:
+        return True
+    return False
+
+
+def passes_role_filter(title: str, description: str = "") -> bool:
+    hay = f"{title} {description}".strip().lower()
+    return any(k in hay for k in ROLE_KEYWORDS)
+
+
+def passes_experience_filter(title: str, description: str = "") -> bool:
+    hay = f"{title} {description}".strip().lower()
+    if any(k in hay for k in EXPERIENCE_HINTS):
+        return True
+    # Default to allow if no explicit signal; experience filters are noisy.
+    return True
 
 def normalize_raw_to_normalized(
     raw_path: Path,
@@ -93,6 +148,16 @@ def normalize_raw_to_normalized(
         location = (r.get("location") or "").strip()
         source = (r.get("source") or "").strip()
         desc = (r.get("description") or "").strip()
+
+        if not passes_location_filter(location):
+            dropped += 1
+            continue
+        if not passes_role_filter(title, desc):
+            dropped += 1
+            continue
+        if not passes_experience_filter(title, desc):
+            dropped += 1
+            continue
 
         fetched_at = (r.get("fetched_at") or "").strip()
         created_at = fetched_at if fetched_at else datetime.now().isoformat(timespec="seconds")

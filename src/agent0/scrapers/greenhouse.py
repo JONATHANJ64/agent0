@@ -1,7 +1,12 @@
 import hashlib
 import re
-import requests
+import time
+from pathlib import Path
+from urllib.parse import urljoin
+
 from bs4 import BeautifulSoup
+
+from src.agent0.scrapers.http import fetch_html
 
 def stable_job_id(company: str, title: str, url: str) -> str:
     h = hashlib.sha256(f"{company}|{title}|{url}".encode("utf-8")).hexdigest()[:16]
@@ -34,6 +39,20 @@ def is_greenhouse_job_url(url: str) -> bool:
 
     return False
 
+def _extract_location(anchor) -> str:
+    # Try common Greenhouse markup variants.
+    parent = anchor.parent
+    if parent:
+        loc = parent.select_one(".location")
+        if loc:
+            return " ".join(loc.get_text(" ").split())
+        # sometimes location is a sibling span
+        sib = anchor.find_next_sibling()
+        if sib and sib.name in {"span", "div"} and "location" in (sib.get("class") or []):
+            return " ".join(sib.get_text(" ").split())
+    return ""
+
+
 def parse_greenhouse_board_html(company: str, html: str, base_url: str) -> list[dict]:
     soup = BeautifulSoup(html, "lxml")
     rows = []
@@ -48,7 +67,7 @@ def parse_greenhouse_board_html(company: str, html: str, base_url: str) -> list[
         if href.startswith("http"):
             full = href
         else:
-            full = requests.compat.urljoin(base_url, href)
+            full = urljoin(base_url, href)
 
         if not is_greenhouse_job_url(full):
             continue
@@ -57,7 +76,7 @@ def parse_greenhouse_board_html(company: str, html: str, base_url: str) -> list[
             "job_id": stable_job_id(company, title, full),
             "company": company,
             "title": title,
-            "location": "",
+            "location": _extract_location(a),
             "source": "greenhouse",
             "url": full,
             "description": "",
@@ -73,17 +92,19 @@ def parse_greenhouse_board_html(company: str, html: str, base_url: str) -> list[
 
     return uniq
 
-def scrape_greenhouse_board(company: str, board_token: str, timeout_s: int = 25) -> list[dict]:
+def scrape_greenhouse_board(
+    company: str,
+    board_token: str,
+    timeout_s: int = 25,
+    sleep_s: float = 1.0,
+    cache_dir: Path | None = None,
+    cache_ttl_s: int = 3600,
+) -> list[dict]:
     """
     Supports:
       - https://boards.greenhouse.io/<token>
       - https://job-boards.greenhouse.io/<token>
     """
-    headers = {
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Agent0/0.1",
-        "Accept": "text/html,application/xhtml+xml",
-    }
-
     board_urls = [
         f"https://boards.greenhouse.io/{board_token}",
         f"https://job-boards.greenhouse.io/{board_token}",
@@ -95,9 +116,12 @@ def scrape_greenhouse_board(company: str, board_token: str, timeout_s: int = 25)
 
     for url in board_urls:
         try:
-            r = requests.get(url, headers=headers, timeout=timeout_s)
-            r.raise_for_status()
-            html = r.text
+            html = fetch_html(
+                url,
+                timeout_s=timeout_s,
+                cache_dir=cache_dir,
+                cache_ttl_s=cache_ttl_s,
+            )
             base = url
             break
         except Exception as e:
@@ -105,5 +129,8 @@ def scrape_greenhouse_board(company: str, board_token: str, timeout_s: int = 25)
 
     if html is None:
         raise last_exc
+
+    if sleep_s:
+        time.sleep(sleep_s)
 
     return parse_greenhouse_board_html(company=company, html=html, base_url=base)
