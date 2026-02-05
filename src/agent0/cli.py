@@ -1,0 +1,198 @@
+import csv
+from pathlib import Path
+from datetime import datetime
+from typing import List, Dict, Set
+from src.agent0.scrapers.greenhouse import scrape_greenhouse_board
+from src.agent0.scrapers.company_pages import scrape_company_page
+from src.agent0.normalizer import normalize_raw_to_normalized
+
+import typer
+
+app = typer.Typer(no_args_is_help=True)
+
+# Paths
+BASE_DIR = Path(__file__).resolve().parents[2]
+DATA_DIR = BASE_DIR / "data"
+JOBS_PATH = DATA_DIR / "jobs_normalized.csv"
+RAW_PATH = DATA_DIR / "jobs_raw.csv"
+RAW_FIELDS = ["job_id","company","title","location","source","url","description","fetched_at"]
+RAW_PATH = DATA_DIR / "jobs_raw.csv"
+
+
+# CSV schema
+FIELDS = [
+    "job_id",
+    "company",
+    "title",
+    "location",
+    "source",
+    "url",
+    "description",
+    "detected_role",
+    "confidence_score",
+    "status",
+    "created_at",
+]
+
+# -----------------------
+# Helpers
+# -----------------------
+
+def _ensure_parent(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+def _read_jobs() -> List[Dict[str, str]]:
+    if not JOBS_PATH.exists():
+        return []
+    with JOBS_PATH.open("r", newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+def _append_jobs(rows: List[Dict[str, str]]) -> None:
+    _ensure_parent(JOBS_PATH)
+    exists = JOBS_PATH.exists()
+    with JOBS_PATH.open("a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=FIELDS)
+        if not exists:
+            writer.writeheader()
+        writer.writerows(rows)
+
+def _existing_job_ids() -> Set[str]:
+    return {r["job_id"] for r in _read_jobs() if r.get("job_id")}
+
+def _append_raw(rows: List[Dict[str, str]]) -> None:
+    _ensure_parent(RAW_PATH)
+    exists = RAW_PATH.exists()
+    with RAW_PATH.open("a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=RAW_FIELDS)
+        if not exists:
+            writer.writeheader()
+        writer.writerows(rows)
+
+# -----------------------
+# Commands
+# -----------------------
+@app.command("normalize")
+def normalize():
+    """Normalize jobs_raw.csv -> jobs_normalized.csv (dedupe + filter)."""
+    report = normalize_raw_to_normalized(RAW_PATH, JOBS_PATH)
+    print("Normalize report:")
+    for k, v in report.items():
+        print(f"{k}: {v}")
+
+
+@app.command("ingest-greenhouse")
+def ingest_greenhouse(company: str, token: str):
+    """Scrape a Greenhouse board (boards.greenhouse.io/<token>) into jobs_raw.csv."""
+    fetched_at = datetime.now().isoformat(timespec="seconds")
+    rows = scrape_greenhouse_board(company, token)
+    for r in rows:
+        r["fetched_at"] = fetched_at
+    _append_raw(rows)
+    print(f"Appended {len(rows)} rows to {RAW_PATH}")
+
+
+@app.command("ingest-company")
+def ingest_company(company: str, url: str):
+    """Scrape a company careers page and append results to jobs_raw.csv."""
+    fetched_at = datetime.now().isoformat(timespec="seconds")
+    rows = scrape_company_page(company, url)
+    for r in rows:
+        r["fetched_at"] = fetched_at
+    _append_raw(rows)
+    print(f"Appended {len(rows)} rows to {RAW_PATH}")
+
+@app.command()
+def stats() -> None:
+    """Show counts by job status."""
+    rows = _read_jobs()
+    counts: Dict[str, int] = {}
+
+    for r in rows:
+        status = r.get("status", "unknown")
+        counts[status] = counts.get(status, 0) + 1
+
+    print("Agent0 Job Stats")
+    for k in sorted(counts.keys()):
+        print(f"{k}: {counts[k]}")
+    print(f"Total jobs: {len(rows)}")
+
+# IMPORTANT: do not name this function "list" (shadows built-in list)
+@app.command("list")
+def list_jobs(status: str = "new") -> None:
+    """List jobs by status."""
+    rows = [r for r in _read_jobs() if r.get("status") == status]
+
+    for r in rows:
+        print(
+            f"{r.get('job_id','')} | "
+            f"{r.get('company','')} | "
+            f"{r.get('title','')} | "
+            f"{r.get('location','')}"
+        )
+
+    print(f"Showing {len(rows)} rows")
+
+@app.command("add-dummy")
+def add_dummy(count: int = 3, force: bool = False) -> None:
+    """Add deterministic dummy jobs for testing."""
+    now = datetime.now()
+    ts = int(now.timestamp())
+    created_at = now.isoformat(timespec="seconds")
+
+    existing = _existing_job_ids() if not force else set()
+    rows: List[Dict[str, str]] = []
+
+    for i in range(count):
+        job_id = f"dummy-{ts}-{i}"
+        if job_id in existing and not force:
+            continue
+
+        rows.append({
+            "job_id": job_id,
+            "company": "TestCo",
+            "title": "Backend Engineer",
+            "location": "Remote (CA)",
+            "source": "dummy",
+            "url": f"https://example.com/{job_id}",
+            "description": "Dummy job for pipeline testing.",
+            "detected_role": "backend",
+            "confidence_score": "0.99",
+            "status": "new",
+            "created_at": created_at,
+        })
+
+    if not rows:
+        print("No new dummy jobs added (deduped). Use --force to append.")
+        return
+
+    _append_jobs(rows)
+    print(f"Added {len(rows)} dummy jobs to {JOBS_PATH}")
+
+@app.command()
+def view(job_id: str, full: bool = False) -> None:
+    """View a single job by job_id."""
+    for r in _read_jobs():
+        if r.get("job_id") == job_id:
+            for k in [
+                "job_id",
+                "company",
+                "title",
+                "location",
+                "source",
+                "status",
+                "created_at",
+                "url",
+            ]:
+                print(f"{k}: {r.get(k, '')}")
+
+            print("\nDescription:")
+            desc = r.get("description", "")
+            print(desc if full else desc[:600])
+            return
+
+    print(f"Job not found: {job_id}")
+
+# -----------------------
+
+if __name__ == "__main__":
+    app()
