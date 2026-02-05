@@ -7,6 +7,72 @@ def stable_job_id(company: str, title: str, url: str) -> str:
     h = hashlib.sha256(f"{company}|{title}|{url}".encode("utf-8")).hexdigest()[:16]
     return f"{company.lower().replace(' ', '-')}-{h}"
 
+def is_greenhouse_job_url(url: str) -> bool:
+    """
+    Accepts common Greenhouse job URLs and excludes known non-job nav links.
+    """
+    u = (url or "").strip().lower()
+    if not u:
+        return False
+
+    if "/jobs/search" in u:
+        return False
+    if "/jobs/life-at" in u or "/jobs/benefits" in u or "/jobs/university" in u:
+        return False
+
+    # Legacy pattern: /jobs/<digits>
+    if re.search(r"/jobs/\d{5,}", u):
+        return True
+
+    # New board pattern: /jobs/listing/<slug>/<digits>
+    if re.search(r"/jobs/listing/[^/?#]+/\d{5,}", u):
+        return True
+
+    # Some boards use query format with greenhouse job id.
+    if "gh_jid=" in u:
+        return True
+
+    return False
+
+def parse_greenhouse_board_html(company: str, html: str, base_url: str) -> list[dict]:
+    soup = BeautifulSoup(html, "lxml")
+    rows = []
+
+    for a in soup.select("a[href]"):
+        href = (a.get("href") or "").strip()
+        title = " ".join(a.get_text(" ").split())
+
+        if not href or not title or len(title) < 2:
+            continue
+
+        if href.startswith("http"):
+            full = href
+        else:
+            full = requests.compat.urljoin(base_url, href)
+
+        if not is_greenhouse_job_url(full):
+            continue
+
+        rows.append({
+            "job_id": stable_job_id(company, title, full),
+            "company": company,
+            "title": title,
+            "location": "",
+            "source": "greenhouse",
+            "url": full,
+            "description": "",
+        })
+
+    seen = set()
+    uniq = []
+    for r in rows:
+        if r["url"] in seen:
+            continue
+        seen.add(r["url"])
+        uniq.append(r)
+
+    return uniq
+
 def scrape_greenhouse_board(company: str, board_token: str, timeout_s: int = 25) -> list[dict]:
     """
     Supports:
@@ -40,51 +106,4 @@ def scrape_greenhouse_board(company: str, board_token: str, timeout_s: int = 25)
     if html is None:
         raise last_exc
 
-    soup = BeautifulSoup(html, "lxml")
-    rows = []
-
-    # Match /jobs/<digits> with optional query params
-    job_path_re = re.compile(r"/jobs/\d+")
-
-    for a in soup.select("a[href]"):
-        href = (a.get("href") or "").strip()
-        title = " ".join(a.get_text(" ").split())
-
-        if not href or not title or len(title) < 6:
-            continue
-
-        # Absolute URL case
-        if href.startswith("http"):
-            if "/jobs/" not in href:
-                continue
-            full = href
-        else:
-            # Relative URL case
-            if not job_path_re.search(href):
-                continue
-
-            if base.startswith("https://job-boards.greenhouse.io"):
-                full = "https://job-boards.greenhouse.io" + href
-            else:
-                full = "https://boards.greenhouse.io" + href
-
-        rows.append({
-            "job_id": stable_job_id(company, title, full),
-            "company": company,
-            "title": title,
-            "location": "",
-            "source": "greenhouse",
-            "url": full,
-            "description": "",
-        })
-
-    # De-dupe by URL
-    seen = set()
-    uniq = []
-    for r in rows:
-        if r["url"] in seen:
-            continue
-        seen.add(r["url"])
-        uniq.append(r)
-
-    return uniq
+    return parse_greenhouse_board_html(company=company, html=html, base_url=base)

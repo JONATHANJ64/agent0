@@ -1,10 +1,12 @@
 import csv
+import json
 from pathlib import Path
 from datetime import datetime
 from typing import List, Dict, Set
 from src.agent0.scrapers.greenhouse import scrape_greenhouse_board
 from src.agent0.scrapers.company_pages import scrape_company_page
 from src.agent0.normalizer import normalize_raw_to_normalized
+from src.agent0.pipeline.ingest import ingest_jsonl_to_csv
 
 import typer
 
@@ -17,6 +19,7 @@ JOBS_PATH = DATA_DIR / "jobs_normalized.csv"
 RAW_PATH = DATA_DIR / "jobs_raw.csv"
 RAW_FIELDS = ["job_id","company","title","location","source","url","description","fetched_at"]
 RAW_PATH = DATA_DIR / "jobs_raw.csv"
+GREENHOUSE_JSONL_PATH = DATA_DIR / "greenhouse_jobs.jsonl"
 
 
 # CSV schema
@@ -68,6 +71,12 @@ def _append_raw(rows: List[Dict[str, str]]) -> None:
             writer.writeheader()
         writer.writerows(rows)
 
+def _write_jsonl(path: Path, rows: List[Dict[str, str]]) -> None:
+    _ensure_parent(path)
+    with path.open("w", encoding="utf-8") as f:
+        for row in rows:
+            f.write(json.dumps(row, ensure_ascii=True) + "\n")
+
 # -----------------------
 # Commands
 # -----------------------
@@ -89,6 +98,36 @@ def ingest_greenhouse(company: str, token: str):
         r["fetched_at"] = fetched_at
     _append_raw(rows)
     print(f"Appended {len(rows)} rows to {RAW_PATH}")
+
+@app.command("ingest-greenhouse-jsonl")
+def ingest_greenhouse_jsonl(company: str, token: str, out: str = str(GREENHOUSE_JSONL_PATH)):
+    """Scrape a Greenhouse board and write JSONL output to data/."""
+    fetched_at = datetime.now().isoformat(timespec="seconds")
+    rows = scrape_greenhouse_board(company, token)
+    for r in rows:
+        r["fetched_at"] = fetched_at
+    out_path = Path(out)
+    _write_jsonl(out_path, rows)
+    print(f"Wrote {len(rows)} rows to {out_path}")
+
+
+@app.command("ingest-jsonl-to-csv")
+def ingest_jsonl_to_csv_cmd(
+    jsonl_path: str,
+    source: str = "greenhouse",
+    company: str = "",
+):
+    """Ingest jobs from JSONL into data/jobs_normalized.csv with delta upsert."""
+    report = ingest_jsonl_to_csv(
+        jsonl_path=Path(jsonl_path),
+        normalized_csv_path=JOBS_PATH,
+        source=source,
+        company=company,
+        raw_csv_path=RAW_PATH,
+    )
+    print("Ingest report:")
+    for k in ["input_rows", "added", "updated", "unchanged", "total"]:
+        print(f"{k}: {report[k]}")
 
 
 @app.command("ingest-company")
@@ -130,6 +169,21 @@ def list_jobs(status: str = "new") -> None:
             f"{r.get('location','')}"
         )
 
+    print(f"Showing {len(rows)} rows")
+
+
+@app.command("list-jobs")
+def list_jobs_view(status: str = "new", limit: int = 20) -> None:
+    """List normalized jobs by status."""
+    rows = [r for r in _read_jobs() if r.get("status") == status][: max(limit, 0)]
+    for r in rows:
+        print(
+            f"{r.get('job_id','')} | "
+            f"{r.get('company','')} | "
+            f"{r.get('title','')} | "
+            f"{r.get('location','')} | "
+            f"{r.get('status','')}"
+        )
     print(f"Showing {len(rows)} rows")
 
 @app.command("add-dummy")
