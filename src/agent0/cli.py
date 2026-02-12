@@ -8,6 +8,7 @@ from src.agent0.scrapers.greenhouse import scrape_greenhouse_board
 from src.agent0.scrapers.company_pages import scrape_company_page
 from src.agent0.scrapers.indeed import scrape_indeed_search
 from src.agent0.normalizer import normalize_raw_to_normalized
+from src.agent0.generation import build_prompt, write_draft
 from src.agent0.pipeline.ingest import ingest_jsonl_to_csv
 
 import typer
@@ -17,6 +18,8 @@ app = typer.Typer(no_args_is_help=True)
 # Paths
 BASE_DIR = Path(__file__).resolve().parents[2]
 DATA_DIR = BASE_DIR / "data"
+EVIDENCE_DIR = BASE_DIR / "evidence"
+PROMPTS_DIR = BASE_DIR / "prompts"
 JOBS_PATH = DATA_DIR / "jobs_normalized.csv"
 RAW_PATH = DATA_DIR / "jobs_raw.csv"
 RAW_FIELDS = ["job_id","company","title","location","source","url","description","fetched_at"]
@@ -24,6 +27,9 @@ RAW_PATH = DATA_DIR / "jobs_raw.csv"
 GREENHOUSE_JSONL_PATH = DATA_DIR / "greenhouse_jobs.jsonl"
 INDEED_JSONL_PATH = DATA_DIR / "indeed_jobs.jsonl"
 CACHE_DIR = DATA_DIR / "http_cache"
+RESUMES_DIR = BASE_DIR / "resumes"
+COVERS_DIR = BASE_DIR / "cover_letters"
+LOGS_DIR = BASE_DIR / "logs"
 
 
 # CSV schema
@@ -74,6 +80,13 @@ def _append_raw(rows: List[Dict[str, str]]) -> None:
         if not exists:
             writer.writeheader()
         writer.writerows(rows)
+
+
+def _find_job(job_id: str) -> Dict[str, str]:
+    for r in _read_jobs():
+        if r.get("job_id") == job_id:
+            return r
+    return {}
 
 def _write_jsonl(path: Path, rows: List[Dict[str, str]]) -> None:
     _ensure_parent(path)
@@ -297,6 +310,97 @@ def run_loop(
             break
 
         time.sleep(max(interval, 1))
+
+
+@app.command("prepare-resume")
+def prepare_resume(job_id: str, prompt_version: str = "v1") -> None:
+    """Build a resume prompt and write a draft file for a job."""
+    job = _find_job(job_id)
+    if not job:
+        print(f"Job not found: {job_id}")
+        raise typer.Exit(code=1)
+
+    job_text = "\n".join(
+        [
+            f"Company: {job.get('company','')}",
+            f"Title: {job.get('title','')}",
+            f"Location: {job.get('location','')}",
+            f"URL: {job.get('url','')}",
+            f"Description: {job.get('description','')}",
+        ]
+    )
+
+    prompt_path = PROMPTS_DIR / f"resume_prompt_{prompt_version}.txt"
+    bundle = build_prompt(job_text, prompt_path, EVIDENCE_DIR)
+
+    out_path = RESUMES_DIR / f"{job_id}_{prompt_version}.txt"
+    header = f"Resume draft for {job_id}"
+    write_draft(out_path, header, bundle)
+    print(f"Wrote resume draft to {out_path}")
+
+
+@app.command("prepare-cover")
+def prepare_cover(job_id: str, prompt_version: str = "v1") -> None:
+    """Build a cover prompt and write a draft file for a job."""
+    job = _find_job(job_id)
+    if not job:
+        print(f"Job not found: {job_id}")
+        raise typer.Exit(code=1)
+
+    job_text = "\n".join(
+        [
+            f"Company: {job.get('company','')}",
+            f"Title: {job.get('title','')}",
+            f"Location: {job.get('location','')}",
+            f"URL: {job.get('url','')}",
+            f"Description: {job.get('description','')}",
+        ]
+    )
+
+    prompt_path = PROMPTS_DIR / f"cover_prompt_{prompt_version}.txt"
+    bundle = build_prompt(job_text, prompt_path, EVIDENCE_DIR)
+
+    out_path = COVERS_DIR / f"{job_id}_{prompt_version}.txt"
+    header = f"Cover draft for {job_id}"
+    write_draft(out_path, header, bundle)
+    print(f"Wrote cover draft to {out_path}")
+
+
+@app.command("judge")
+def judge(job_id: str, prompt_version: str = "v1") -> None:
+    """Create a judge prompt scaffold for a job."""
+    job = _find_job(job_id)
+    if not job:
+        print(f"Job not found: {job_id}")
+        raise typer.Exit(code=1)
+
+    resume_path = RESUMES_DIR / f"{job_id}_{prompt_version}.txt"
+    cover_path = COVERS_DIR / f"{job_id}_{prompt_version}.txt"
+
+    job_text = "\n".join(
+        [
+            f"Company: {job.get('company','')}",
+            f"Title: {job.get('title','')}",
+            f"Location: {job.get('location','')}",
+            f"URL: {job.get('url','')}",
+            f"Description: {job.get('description','')}",
+        ]
+    )
+
+    prompt_path = PROMPTS_DIR / f"judge_prompt_{prompt_version}.txt"
+    template = prompt_path.read_text(encoding="utf-8")
+    resume_text = resume_path.read_text(encoding="utf-8") if resume_path.exists() else ""
+    cover_text = cover_path.read_text(encoding="utf-8") if cover_path.exists() else ""
+    prompt = (
+        template.replace("{JOB_POSTING}", job_text)
+        .replace("{RESUME_DRAFT}", resume_text)
+        .replace("{COVER_DRAFT}", cover_text)
+    )
+
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = LOGS_DIR / f"judge_{job_id}_{prompt_version}.txt"
+    out_path.write_text(prompt, encoding="utf-8")
+    print(f"Wrote judge prompt to {out_path}")
 
 @app.command()
 def stats() -> None:
