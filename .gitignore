@@ -1,0 +1,32 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/
+
+# Env / secrets
+.env
+*.pem
+*.key
+
+# Logs
+*.log
+
+# Generated outputs (DO NOT COMMIT)
+debug/
+crawler/jobs_raw/
+crawler/jobs_normalized/
+packets/
+evidence/raw/
+evidence/extracted/*.csv
+evidence/extracted/*.jsonl
+
+# Documents / binaries
+*.pdf
+*.docx
